@@ -17,7 +17,7 @@ function defaultDB() {
               history:{ '0050':[], '00981A':[], taiex:[] },
               historyMeta:{}, adjustments:{} },
     manual: { '0050':{}, '00981A':{}, vix:null, taiex:null, at:null },
-    reconcile: { checks:{} }, lastReminder: {}
+    reconcile: { checks:{} }, lastReminder: {}, lastCalcAt: null, lastCalcNote: ''
   };
 }
 let DB;
@@ -239,7 +239,16 @@ async function fetchVix() {
   save();
   logFetch(`✓ VIXTWN ${v.value}（TAIFEX 每日檔案 ${v.date} ${v.time}）`);
 }
-async function fetchAll() {
+let calculating = false;
+/* On-demand calculation: tap anytime, no time-of-day restriction.
+   Fetches latest available data (direct, then user proxy), recomputes
+   scores/Supertrend/VIX. On fetch failure it computes from manual/cached
+   inputs and labels them stale/manual — never fakes realtime. */
+async function calculateNow() {
+  if (calculating) return;
+  calculating = true;
+  const btn = $('#btn-calc');
+  if (btn) { btn.disabled = true; btn.textContent = '計算中…'; }
   $('#fetch-log').textContent = '';
   const steps = [
     ['即時行情', fetchRealtime], ['iNAV', fetchINav], ['VIXTWN', fetchVix],
@@ -247,12 +256,26 @@ async function fetchAll() {
     ['00981A 歷史', () => fetchHistory('00981A')],
     ['加權歷史', fetchTaiexHistory]
   ];
-  for (const [name, fn] of steps) {
-    try { await fn(); }
-    catch (e) { logFetch(`✗ ${name} 失敗：${e.message}（可設定 CORS Proxy，或手動輸入）`); }
-    render();
+  let ok = 0; const failed = [];
+  try {
+    for (const [name, fn] of steps) {
+      try { await fn(); ok++; }
+      catch (e) { failed.push(name); logFetch(`✗ ${name} 失敗：${e.message}（可設定 CORS Proxy，或手動輸入）`); }
+      render();
+    }
+  } finally {
+    const now = taipeiNow();
+    DB.lastCalcAt = now.date + ' ' + now.time;
+    DB.lastCalcNote = failed.length
+      ? `部分資料取得失敗（${failed.join('、')}），已用手動／已保存資料計算，請確認日期時間`
+      : '已取得最新可用資料';
+    save(); render();
+    if (btn) { btn.disabled = false; btn.textContent = '立即計算'; }
+    calculating = false;
+    banner(failed.length
+      ? '計算完成（部分資料失敗，已用手動／已保存資料計算並標示時間）。失敗項目可手動補齊或用截圖 OCR。'
+      : '計算完成，請確認每項來源與時間。', failed.length > 0);
   }
-  banner('資料更新完成，請確認每項來源與時間；失敗項目請手動補齊。');
 }
 
 /* ---------------- scoring assembly ---------------- */
@@ -330,15 +353,77 @@ function actionText(d) {
   return { 'regular+panic':'常規＋恐慌加碼', regular:'常規加碼', panic:'恐慌加碼',
            none:'無須操作', paused:'暫緩操作', blocked:'買入受限' }[d.action] || d.action;
 }
-function renderToday() {
+
+const HERO_NAME = { '0050':'0050 元大台灣 50', '00981A':'00981A' };
+function heroCard(symbol) {
+  const r = computeSymbol(symbol), d = r.decision, sc = r.scored;
+  const hasData = L.isNum(r.q.price) || r.histBars > 0 || r.q.hasManual;
+  const pendingReduce = (DB.state.supertrend.pending || [])
+    .some(a => a.symbol === symbol && a.type === 'reduce');
+  let color = d.color, badge, amount, scoreText, pct;
+  if (!hasData) {
+    color = 'grey'; badge = '尚未計算'; amount = '點「立即計算」開始';
+    scoreText = '-- <span class="of">/ 100</span>'; pct = 0;
+  } else {
+    scoreText = sc.complete
+      ? `${sc.total} <span class="of">/ 100</span>`
+      : `${sc.minRounded}–${sc.maxRounded} <span class="of">/ 100</span>`;
+    pct = Math.max(0, Math.min(100, sc.complete ? sc.total : sc.maxRounded));
+    if (pendingReduce) { color = 'red'; badge = '減碼待執行'; amount = '依 Supertrend 風控減碼'; }
+    else if (d.action === 'regular+panic' || d.action === 'panic') {
+      color = 'green'; badge = '恐慌加碼條件成立';
+      amount = `累計可加碼 NT$${fmt(d.totalAmount)}`;
+    } else if (d.action === 'regular') {
+      color = 'orange'; badge = '常規加碼條件成立';
+      amount = `投入額度 NT$${fmt(d.regularAmount)}`;
+    } else if (d.action === 'none') {
+      color = 'grey'; badge = '無須操作'; amount = '投入額度 NT$0';
+    } else if (d.action === 'blocked') {
+      color = 'red'; badge = '暫緩買入';
+      amount = d.reasons[0] || '買入受限，請看詳細說明';
+    } else {
+      color = 'red'; badge = '暫緩操作';
+      amount = d.reasons[0] || '資料不足，請補齊後再計算';
+    }
+  }
+  return `<div class="hero-etf">
+    <div class="hero-name">${HERO_NAME[symbol]}</div>
+    <div class="hero-score ${color}${hasData && !sc.complete ? ' range' : ''}">${scoreText}</div>
+    <div class="hero-bar"><i class="${color}" style="width:${pct}%"></i></div>
+    <span class="pill ${color}">${esc(badge)}</span>
+    <div class="hero-amount">${esc(amount)}</div>
+  </div>`;
+}
+function renderHero() {
   const now = taipeiNow();
-  $('#today-date').textContent = `台灣時間 ${now.date} ${now.time}`;
+  $('#hero-sub').textContent = DB.lastCalcAt
+    ? `上次計算 ${DB.lastCalcAt}（台灣時間）`
+    : '點一下立即計算，隨時更新分數';
+  $('#hero-scores').innerHTML = L.SYMBOLS.map(heroCard).join('');
+  const st = supertrendNow();
+  const stEl = $('#hero-supertrend');
+  if (st.last) {
+    stEl.textContent = st.last.direction === 1 ? '多頭' : '空頭';
+    stEl.className = 'pill ' + (st.last.direction === 1 ? 'green' : 'red');
+  } else { stEl.textContent = '資料不足'; stEl.className = 'pill grey'; }
+  const vix = L.isNum(DB.manual.vix) ? { value: DB.manual.vix, source:'手動輸入', date: now.date, time:'' }
+                                      : DB.market.vix;
+  $('#hero-vix').textContent = vix && L.isNum(vix.value) ? vix.value.toFixed(2) : '--';
+  const srcBits = L.SYMBOLS.map(sym => {
+    const q = DB.market.quotes[sym];
+    return q ? `${sym} ${q.date || ''} ${q.time || ''}` : `${sym} 無自動行情`;
+  }).join('｜');
+  $('#hero-note').textContent =
+    '實際操作受當月額度、資金與折溢價限制；僅提供建議，不直接下單。' +
+    (DB.lastCalcNote ? DB.lastCalcNote + '。' : '') +
+    `行情時間：${srcBits}` + (vix ? `｜VIXTWN ${vix.date || ''} ${vix.time || ''}（${vix.source}）` : '｜VIXTWN 無資料');
+}
+function renderToday() {
+  renderHero();
+  const now = taipeiNow();
   const s = settings();
   $('#etf-cards').innerHTML = L.SYMBOLS.map(symbol => {
     const r = computeSymbol(symbol), d = r.decision, sc = r.scored;
-    const scoreHtml = sc.complete
-      ? `${sc.total}<small> / 100</small>`
-      : `${sc.minRounded}–${sc.maxRounded}<small> 分區間</small>`;
     const rows = Object.keys(COMP_LABEL).map(k => {
       const c = sc.components[k];
       return `<tr><td>${COMP_LABEL[k]}</td><td>${esc(compValueText(k,c))}</td>
@@ -369,17 +454,16 @@ function renderToday() {
         <button type="button" data-fill-trade="${symbol}|dca|dca|${amt}|${chk.shares}|${r.q.price ?? ''}|${sc.total ?? ''}">帶入成交確認表（定期定額）</button>`;
     }
     const pending = (DB.state.supertrend.pending || []).filter(a => a.symbol === symbol);
-    return `<div class="card">
-      <div class="etf-head"><div>
-        <div class="symbol">${symbol}</div>
+    return `<details class="card">
+      <summary>${symbol} 詳細分數與建議（${sc.complete ? sc.total + ' 分' : sc.minRounded + '–' + sc.maxRounded + ' 分區間'}）</summary>
+      <div class="detail-body">
         <div class="pill ${d.color}">${actionText(d)}${d.totalAmount ? '・' + fmt(d.totalAmount) + ' 元' : ''}</div>
-        <div class="small muted" style="margin-top:8px">
+        <div class="small muted" style="margin-top:10px">
           現價 ${fmt2(r.q.price)}｜高 ${fmt2(r.q.high)}｜低 ${fmt2(r.q.low)}｜昨收 ${fmt2(r.q.prevClose)}<br>
           iNAV ${fmt2(r.iNav)}｜折溢價 ${sc.premiumPct === null ? '—' : sc.premiumPct.toFixed(2) + '%'}<br>
           預估全日量 ${fmt(r.estVolume)} 股<div class="src">${esc(r.estFormula)}</div>
           剩餘次數：常規 ${d.regularLeft}／${s.limits.regularPerMonth}、恐慌 ${d.panicLeft}／${s.limits.panicPerMonth}
-        </div></div>
-        <div class="score">${scoreHtml}</div></div>
+        </div>
       ${d.reasons.length ? `<p class="small ${d.color==='red'?'stale':'muted'}">${esc(d.reasons.join('；'))}</p>` : ''}
       ${pending.length ? `<p class="small stale">待執行風控：${pending.map(a=>esc(a.type+' '+(a.amount?fmt(a.amount)+' 元':'')+'（'+a.reason+'）')).join('；')}</p>` : ''}
       <table><tr><th>項目</th><th>數值</th><th>分數</th></tr>${rows}</table>
@@ -390,7 +474,7 @@ function renderToday() {
         iNAV：${esc(r.iNavNote)}<br>
         歷史日 K：${r.histBars} 根${DB.market.historyMeta[symbol] ? '｜' + esc(DB.market.historyMeta[symbol].source) + '｜' + esc(DB.market.historyMeta[symbol].from||'') + '～' + esc(DB.market.historyMeta[symbol].to||'') : '（尚未取得）'}
         ${(DB.market.adjustments[symbol]||[]).map(a=>'<br>分割接續：'+esc(a.note)).join('')}
-      </div></div>`;
+      </div></div></details>`;
   }).join('');
   $$('[data-fill-trade]').forEach(btn => btn.addEventListener('click', () => {
     const [symbol, kind, pool, amount, shares, price, score] = btn.dataset.fillTrade.split('|');
@@ -696,25 +780,13 @@ function runCloseCheck() {
     : '收盤檢查完成：無新的風控動作。' + (res.note ? '（' + res.note + '）' : ''));
 }
 
-/* ---------------- reminders ---------------- */
+/* ---------------- passive info (no time-gated reminders) ---------------- */
 function checkReminders() {
-  const now = taipeiNow();
-  const slots = [['12:20','盤中評分時間：請更新行情並檢視今日操作建議。'],
-                 ['15:30','收盤檢查時間：請重新計算收盤分數並檢查 Supertrend 翻轉。']];
-  for (const [t, msg] of slots) {
-    if (now.time.slice(0,5) === t && DB.lastReminder[now.date + t] !== true) {
-      DB.lastReminder[now.date + t] = true; save();
-      const el = $('#reminder'); el.textContent = '⏰ ' + msg; el.classList.remove('hidden');
-      if ('Notification' in window && Notification.permission === 'granted')
-        new Notification('雙 ETF 投資紀律 V5.1', { body: msg });
-    }
-  }
-  // DCA day reminder
-  const s = settings();
-  if (+now.date.slice(8) === s.dcaDay && DB.lastReminder[now.date + 'dca'] !== true) {
-    DB.lastReminder[now.date + 'dca'] = true; save();
+  // Calculation is on-demand at any time. Only passive note: DCA day.
+  const now = taipeiNow(), s = settings();
+  if (+now.date.slice(8) === s.dcaDay) {
     const el = $('#reminder');
-    el.textContent = `⏰ 今天是每月 ${s.dcaDay} 日定期定額日（0050 ${fmt(s.amounts['0050'].dca)} 元、00981A ${fmt(s.amounts['00981A'].dca)} 元）。`;
+    el.textContent = `今天是每月 ${s.dcaDay} 日定期定額日（0050 ${fmt(s.amounts['0050'].dca)} 元、00981A ${fmt(s.amounts['00981A'].dca)} 元），需要時點「立即計算」即可。`;
     el.classList.remove('hidden');
   }
 }
@@ -732,15 +804,11 @@ function init() {
     $$('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + b.dataset.tab));
     window.scrollTo({ top: 0 });
   }));
-  $('#btn-refresh').addEventListener('click', async () => {
-    $('#fetch-log').textContent = '';
-    for (const fn of [fetchRealtime, fetchINav, fetchVix]) {
-      try { await fn(); } catch (e) { logFetch('✗ ' + e.message); }
-    }
-    render();
-  });
-  $('#btn-fetch-all').addEventListener('click', fetchAll);
-  $('#btn-close-check').addEventListener('click', runCloseCheck);
+  $('#btn-calc').addEventListener('click', calculateNow);
+  $('#btn-manual-jump').addEventListener('click', () =>
+    $('#manual-card').scrollIntoView({ behavior:'smooth' }));
+  $('#btn-ocr-jump').addEventListener('click', () =>
+    $('#ocr-card').scrollIntoView({ behavior:'smooth' }));
   $('#btn-supertrend-run').addEventListener('click', runCloseCheck);
   $('#btn-manual-apply').addEventListener('click', () => {
     $$('[data-manual]').forEach(inp => {
@@ -751,7 +819,7 @@ function init() {
     DB.manual.vix = $('#manual-vix').value === '' ? null : parseFloat($('#manual-vix').value);
     DB.manual.taiex = $('#manual-taiex').value === '' ? null : parseFloat($('#manual-taiex').value);
     DB.manual.at = taipeiNow().date + ' ' + taipeiNow().time + '（手動輸入）';
-    save(); render(); banner('手動資料已套用並重新評分。');
+    DB.lastCalcAt = taipeiNow().date + ' ' + taipeiNow().time; DB.lastCalcNote = '以手動輸入資料計算'; save(); render(); banner('手動資料已套用並重新評分。');
   });
   $('#ocr-file').addEventListener('change', (e) => { if (e.target.files[0]) runOCR(e.target.files[0]); });
   $('#trade-form').addEventListener('submit', submitTrade);
@@ -823,10 +891,9 @@ function init() {
     if (!('Notification' in window)) { banner('此瀏覽器不支援 Notification API。', true); return; }
     const p = await Notification.requestPermission();
     $('#notify-status').textContent = '目前權限：' + p;
-    if (p === 'granted') new Notification('雙 ETF 投資紀律 V5.1', { body: '本機通知已開啟（App 開啟時於 12:20／15:30 提醒）。' });
+    if (p === 'granted') new Notification('雙 ETF 投資紀律 V5.1', { body: '本機通知已開啟。計算不受時間限制，隨時點「立即計算」即可。' });
   });
   checkReminders();
-  setInterval(checkReminders, 30000);
   if ('serviceWorker' in navigator)
     navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW 註冊失敗', e));
 }

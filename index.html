@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0b1220">
+<meta name="theme-color" content="#000000">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -15,30 +15,38 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="app-header">
-  <div>
-    <h1>雙 ETF 投資紀律 <span class="ver">V5.1</span></h1>
-    <p id="header-sub" class="muted">0050・00981A｜僅提供建議，不直接下單</p>
-  </div>
-  <button id="btn-refresh" class="primary small" type="button">↻ 更新行情</button>
-</header>
-
 <div id="banner" class="banner hidden" role="status"></div>
 <div id="reminder" class="banner warn hidden" role="status"></div>
 
 <main id="main">
   <section id="tab-today" class="tab active" aria-label="今日操作">
-    <div class="card">
-      <div class="row between"><h2>今日操作</h2><span id="today-date" class="muted"></span></div>
-      <p class="muted small">盤中評分建議於台灣交易日 12:20 進行；15:30 重新計算收盤分數並檢查 Supertrend。資料不足時顯示分數區間，跨越 70／90 門檻即暫緩，不以 0 分充數。</p>
-      <div class="row gap">
-        <button id="btn-fetch-all" class="primary" type="button">自動取得全部資料</button>
-        <button id="btn-close-check" type="button">15:30 收盤檢查</button>
+    <div class="hero-card">
+      <div class="hero-head">
+        <h1>雙 ETF 投資紀律 App</h1>
+        <span class="version-pill">V5.1</span>
+      </div>
+      <p id="hero-sub" class="hero-sub">點一下立即計算，隨時更新分數</p>
+      <div id="hero-scores" class="hero-scores" aria-live="polite"></div>
+      <div class="hero-divider"></div>
+      <div class="hero-row">
+        <span>加權指數 Supertrend</span>
+        <span id="hero-supertrend" class="pill grey">資料不足</span>
+      </div>
+      <div class="hero-row">
+        <span>共用 VIXTWN</span>
+        <strong id="hero-vix" class="hero-vix">--</strong>
+      </div>
+      <p id="hero-note" class="hero-note">實際操作受當月額度、資金與折溢價限制；僅提供建議，不直接下單。</p>
+      <button id="btn-calc" class="calc-btn" type="button">立即計算</button>
+      <div class="hero-secondary">
+        <button id="btn-manual-jump" type="button">手動輸入</button>
+        <button id="btn-ocr-jump" type="button">截圖 OCR</button>
       </div>
       <div id="fetch-log" class="log muted small" aria-live="polite"></div>
     </div>
+    <h2 class="section-title">詳細分數與建議</h2>
     <div id="etf-cards"></div>
-    <div class="card">
+    <div class="card" id="manual-card">
       <h2>手動補齊／修正行情</h2>
       <p class="muted small">自動資料取得失敗或需要修正時使用。手動輸入會標示「手動輸入」與輸入時間，不會冒充即時行情。成交量單位：股。</p>
       <div id="manual-forms"></div>
@@ -49,7 +57,7 @@
       </div>
       <button id="btn-manual-apply" class="primary" type="button">套用手動資料並重新評分</button>
     </div>
-    <div class="card">
+    <div class="card" id="ocr-card">
       <h2>報價截圖 OCR（三竹股市等）</h2>
       <p class="muted small">上傳截圖後以 Tesseract.js（使用時才由 CDN 載入）在本機辨識，結果只會填入下方確認表，<strong>不會自動套用</strong>，請逐項核對後再帶入。</p>
       <label class="file-label">選擇截圖<input id="ocr-file" type="file" accept="image/*"></label>
@@ -89,7 +97,7 @@
       <h2>Supertrend 風控狀態</h2>
       <div id="supertrend-body"></div>
       <p class="muted small">參數：ATR Length、Factor 可於策略設定修改；價格基準 HL2、ATR 採 Wilder；收盤確認訊號、下一交易日執行。持續空頭不重複減碼，免減碼後不追溯。</p>
-      <button id="btn-supertrend-run" type="button">以目前加權日 K 重新計算並處理收盤訊號</button>
+      <button id="btn-supertrend-run" type="button">以目前資料檢查收盤訊號</button>
     </div>
     <div class="card"><h2>資料來源與時間</h2><div id="source-body" class="small"></div></div>
   </section>
@@ -138,8 +146,8 @@
       </form>
     </div>
     <div class="card">
-      <h2>提醒與通知</h2>
-      <p class="muted small">App 開啟時會在台灣時間 12:20 與 15:30 檢查並提醒。iOS PWA 的背景推播需要已加入主畫面且有推播伺服器，本 App 為靜態 PWA、不含推播伺服器，因此僅提供開啟 App 時的本機提醒（Notification API），無法保證背景準時通知。</p>
+      <h2>通知（選用）</h2>
+      <p class="muted small">計算不受時間限制：任何時間在首頁點「立即計算」即可。本機通知為選用功能（預設不開啟）；iOS PWA 背景推播需要推播伺服器，本 App 不含推播伺服器，因此不保證 App 關閉時通知。</p>
       <button id="btn-notify" type="button">開啟本機通知權限</button>
       <span id="notify-status" class="muted small"></span>
     </div>
